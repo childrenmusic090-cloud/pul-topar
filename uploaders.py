@@ -3,10 +3,14 @@ import config
 
 # ------------------------------------------------------------------ YouTube
 def _yt_token():
+    print(f"[yt] secret lengths: client_id={len(config.YT_CLIENT_ID)} (expected ~72), "
+          f"client_secret={len(config.YT_CLIENT_SECRET)} (expected ~35), "
+          f"refresh_token={len(config.YT_REFRESH_TOKEN)} (expected ~100+)")
     r = requests.post("https://oauth2.googleapis.com/token", timeout=30, data=dict(
         client_id=config.YT_CLIENT_ID, client_secret=config.YT_CLIENT_SECRET,
         refresh_token=config.YT_REFRESH_TOKEN, grant_type="refresh_token"))
-    r.raise_for_status()
+    if r.status_code != 200:
+        raise RuntimeError(f"Google token error HTTP {r.status_code}: {r.text[:300]}")
     return r.json()["access_token"]
 
 def upload_youtube(path, title, description, tags, shorts=True):
