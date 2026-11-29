@@ -97,9 +97,35 @@ def make_caption(track, genre, trend):
     tags = uniq
     return {"title": title, "hook": str(data.get("hook", title))[:28], "hashtags": tags}
 
-def build_description(cap, track):
+def build_description(cap, track, extra=""):
     credit = ""
+    if track.get("source") == "ai":
+        credit = "\n\nMusic: original track composed with software for this channel."
     if track.get("source") == "jamendo":
         credit = (f"\n\nMusic: \"{track['title']}\" by {track['artist']}\n"
                   f"License: {track['license']}\nSource: {track['page']}")
-    return f"{cap['title']}\n\n{' '.join(cap['hashtags'])}{credit}"
+    extra = f"\n\n{extra}" if extra else ""
+    return f"{cap['title']}{extra}\n\n{' '.join(cap['hashtags'])}{credit}"
+
+
+def long_title(cap, track):
+    if track.get("source") == "ai":
+        t = cap["title"]
+        return (t + " (Full Track)")[:100] if len(t) <= 85 else t[:100]
+    t = f"{cap['title']} | {track['title']}"
+    if track.get("artist"):
+        t += f" - {track['artist']}"
+    return t[:100]
+
+def build_description_long(cap, track):
+    tags = " ".join(h for h in cap["hashtags"] if h.lower() != "#shorts")
+    credit = ""
+    if track.get("source") == "ai":
+        credit = "\n\nMusic: original track composed with software for this channel."
+    if track.get("source") == "jamendo":      # every remote CC source needs attribution
+        credit = (f"\n\nMusic: \"{track['title']}\" by {track['artist']}\n"
+                  f"License: {track['license']}\nSource: {track['page']}")
+    return (f"{cap['title']}\n\n"
+            "New music every day - subscribe so you never miss the next one.\n"
+            "If you like this track, hit the like button and tell us in the comments where you are listening from.\n\n"
+            f"{tags}{credit}\n\nVisuals: original audio-reactive visualizer.")

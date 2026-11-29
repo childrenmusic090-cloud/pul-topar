@@ -27,10 +27,18 @@ GRAPH = "https://graph.facebook.com/v21.0"
 
 # ONE niche per channel builds a loyal audience (YouTube recommends by audience, not by random mix).
 # Change via env NICHE_GENRES, e.g. "phonk,trap" or "lofi,chillout,ambient,piano".
-GENRES = [g.strip() for g in env("NICHE_GENRES", "lofi,chillout,ambient,piano").split(",") if g.strip()]
+GENRES = [g.strip() for g in env("NICHE_GENRES", "lofi,chillhop,ambient,phonk,synthwave").split(",") if g.strip()]
 
 def yt_enabled():
     return bool(YT_CLIENT_ID and YT_CLIENT_SECRET and YT_REFRESH_TOKEN)
 
 def ig_enabled():
     return bool(IG_USER_ID and IG_ACCESS_TOKEN)
+
+# --- Long-video mode -----------------------------------------------------------
+LONG_MIN_SEC = 90          # shorter tracks are skipped in long mode
+LONG_MAX_SEC = 360         # longer tracks are cut (with fade-out) at 6 minutes
+# Candidate publish hours (UTC). The bot learns which hour gets the most views.
+PUBLISH_HOURS_UTC = [13, 15, 17, 19, 21, 23]
+
+ARTIST_NAME = env("ARTIST_NAME", "PUL TOPAR")     # shown as the artist of the original (AI-composed) tracks

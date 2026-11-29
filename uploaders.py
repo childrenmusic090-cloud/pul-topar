@@ -13,14 +13,17 @@ def _yt_token():
         raise RuntimeError(f"Google token error HTTP {r.status_code}: {r.text[:300]}")
     return r.json()["access_token"]
 
-def upload_youtube(path, title, description, tags, shorts=True):
+def upload_youtube(path, title, description, tags, shorts=True, publish_at=None):
     token = _yt_token()
     if shorts and "#shorts" not in description.lower():
         description += "\n#Shorts"
+    status = {"privacyStatus": "public", "selfDeclaredMadeForKids": False}
+    if publish_at:      # upload now, go public automatically at the chosen time (UTC, ISO 8601)
+        status = {"privacyStatus": "private", "publishAt": publish_at, "selfDeclaredMadeForKids": False}
     meta = {"snippet": {"title": title[:100], "description": description[:4900],
                         "tags": [t.lstrip("#") for t in tags][:15], "categoryId": "10",
                         "defaultLanguage": "en", "defaultAudioLanguage": "en"},
-            "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False}}
+            "status": status}
     size = os.path.getsize(path)
     r = requests.post("https://www.googleapis.com/upload/youtube/v3/videos",
                       params={"uploadType": "resumable", "part": "snippet,status"},
@@ -34,6 +37,17 @@ def upload_youtube(path, title, description, tags, shorts=True):
                           headers={"Content-Type": "video/mp4", "Content-Length": str(size)})
     up.raise_for_status()
     return up.json()["id"]
+
+def set_thumbnail(video_id, path):
+    """Needs a phone-verified channel (youtube.com/verify)."""
+    token = _yt_token()
+    with open(path, "rb") as f:
+        r = requests.post("https://www.googleapis.com/upload/youtube/v3/thumbnails/set",
+                          params={"videoId": video_id, "uploadType": "media"},
+                          headers={"Authorization": f"Bearer {token}", "Content-Type": "image/jpeg"},
+                          data=f, timeout=120)
+    if r.status_code != 200:
+        raise RuntimeError(f"HTTP {r.status_code}: {r.text[:200]}")
 
 # ---------------------------------------------------------------- Instagram
 def upload_instagram(path, caption):
