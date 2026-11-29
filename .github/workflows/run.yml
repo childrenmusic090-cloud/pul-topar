@@ -1,7 +1,7 @@
-name: PUL-TOPAR-shorts
+name: PUL-TOPAR-auto
 on:
   schedule:
-    - cron: "15 13,18,23 * * *"
+    - cron: "20 2,8 * * *"
   workflow_dispatch: {}
 
 concurrency:
@@ -14,7 +14,7 @@ permissions:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -33,7 +33,7 @@ jobs:
           IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-        run: python main.py --count 1
+        run: python main.py --mode auto --count 1
       - name: Save state
         run: |
           git config user.name "bot"; git config user.email "bot@users.noreply.github.com"
