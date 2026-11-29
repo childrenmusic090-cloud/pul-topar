@@ -17,23 +17,49 @@ def _license_ok(url):
     return None
 
 def _fetch_jamendo(genre):
+    """Fetch up to 3 pages x 200 tracks; keep only CC BY / CC0. Prints a clear diagnosis."""
     if not config.JAMENDO_CLIENT_ID:
+        print("[music] JAMENDO_CLIENT_ID is EMPTY - check the GitHub secret")
         return 0
-    r = requests.get("https://api.jamendo.com/v3.0/tracks/", timeout=30, params=dict(
-        client_id=config.JAMENDO_CLIENT_ID, format="json", limit=50, tags=genre,
-        order="popularity_month", audioformat="mp32", audiodownload_allowed="true",
-        offset=random.randint(0, 150)))
-    r.raise_for_status()
-    added = 0
-    for t in r.json().get("results", []):
-        lic = _license_ok(t.get("license_ccurl"))
-        url = t.get("audiodownload") or t.get("audio")
-        if not lic or not url or not (25 <= int(t.get("duration", 0)) <= 400):
+    added, seen_lic = 0, {}
+    offsets = random.sample([0, 200, 400, 600, 800], 3)
+    for off in offsets:
+        r = requests.get("https://api.jamendo.com/v3.0/tracks/", timeout=30, params=dict(
+            client_id=config.JAMENDO_CLIENT_ID, format="json", limit=200, tags=genre,
+            order="popularity_month", audioformat="mp32", audiodownload_allowed="true",
+            offset=off))
+        try:
+            j = r.json()
+        except Exception:
+            print(f"[music] jamendo: HTTP {r.status_code}, answer is not JSON: {r.text[:150]}")
             continue
-        db.add_track(dict(id=f"jamendo:{t['id']}", source="jamendo", title=t["name"],
-                          artist=t["artist_name"], license=lic, page=t.get("shareurl", ""),
-                          audio_url=url, genre=genre))
-        added += 1
+        hd = j.get("headers", {})
+        if hd.get("status") != "success":
+            print(f"[music] jamendo API error: HTTP {r.status_code} | {hd.get('error_message') or hd}")
+            return 0
+        results = j.get("results", [])
+        rej_lic = rej_other = 0
+        for t in results:
+            url = t.get("audiodownload") or t.get("audio")
+            lic = _license_ok(t.get("license_ccurl"))
+            if not lic:
+                rej_lic += 1
+                key = (t.get("license_ccurl") or "none").split("/licenses/")[-1]
+                seen_lic[key] = seen_lic.get(key, 0) + 1
+                continue
+            if not url or not (25 <= int(t.get("duration", 0)) <= 400):
+                rej_other += 1
+                continue
+            db.add_track(dict(id=f"jamendo:{t['id']}", source="jamendo", title=t["name"],
+                              artist=t["artist_name"], license=lic, page=t.get("shareurl", ""),
+                              audio_url=url, genre=genre))
+            added += 1
+        print(f"[music] jamendo genre={genre} offset={off}: got {len(results)}, "
+              f"rejected by license {rej_lic}, other {rej_other}, total usable so far {added}")
+        if added >= 20:
+            break
+    if added == 0 and seen_lic:
+        print("[music] licenses seen (all rejected):", dict(list(seen_lic.items())[:6]))
     return added
 
 def _scan_local():
@@ -47,22 +73,27 @@ def _scan_local():
 def pick_track(genre):
     """Returns (track_dict, local_audio_path) or (None, None)."""
     _scan_local()
-    pools = [genre, "local"]
-    random.shuffle(pools)
-    for attempt in range(3):
-        for g in pools:
-            cands = db.available_tracks(g)
-            if cands:
-                t = random.choice(cands)
+    others = [g for g in config.GENRES if g != genre]
+    random.shuffle(others)
+    for g in [genre] + others[:2]:
+        for pool in (g, "local"):
+            cands = db.available_tracks(pool)
+            random.shuffle(cands)
+            for t in cands[:5]:
                 path = _materialize(t)
                 if path:
                     return t, path
         try:
-            if _fetch_jamendo(genre) == 0 and attempt >= 1:
-                break
+            _fetch_jamendo(g)
         except Exception as e:
             print("[music] jamendo error:", e)
-            break
+            continue
+        cands = db.available_tracks(g)
+        random.shuffle(cands)
+        for t in cands[:5]:
+            path = _materialize(t)
+            if path:
+                return t, path
     return None, None
 
 def _materialize(t):
