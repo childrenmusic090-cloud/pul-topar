@@ -26,17 +26,14 @@ def _fetch_jamendo(genre):
         return 0
     off = random.choice([0, 0, 200, 400])
     variants = [
-        ("tags+popular+dl", dict(tags=genre, order="popularity_month", audiodlallowed="true", offset=off)),
         ("tags+popular", dict(tags=genre, order="popularity_month", offset=off)),
         ("tags only", dict(tags=genre)),
-        ("fuzzytags", dict(fuzzytags=genre, order="popularity_total")),
-        ("any-genre popular", dict(order="popularity_month", audiodlallowed="true")),
     ]
     added, seen_lic = 0, {}
     for name, extra in variants:
         params = dict(client_id=config.JAMENDO_CLIENT_ID, format="json", limit=200)
         params.update(extra)
-        label = "any" if name.startswith("any") else genre
+        label = genre
         try:
             r = requests.get(URL, params=params, timeout=30)
             j = r.json()
@@ -73,6 +70,74 @@ def _fetch_jamendo(genre):
               dict(list(seen_lic.items())[:6]) if seen_lic else "")
     return added
 
+# NOTE: source="jamendo" is used for every remote CC source below. It only means
+# "remote CC-licensed track -> credit line is added to the description".
+HEAD = {"User-Agent": "pul-topar/1.0 (music automation)"}
+
+def _fetch_openverse(genre):
+    """Openverse audio search (CC BY / CC0 only). No key needed."""
+    try:
+        r = requests.get("https://api.openverse.org/v1/audio/", headers=HEAD, timeout=40, params=dict(
+            q=genre, license="by,cc0", page_size=20, page=random.randint(1, 3)))
+        j = r.json()
+    except Exception as e:
+        print(f"[music] openverse failed: {e}")
+        return 0
+    results = j.get("results", []) if isinstance(j, dict) else []
+    print(f"[music] openverse genre={genre}: HTTP {r.status_code}, results={len(results)}")
+    added = 0
+    for t in results:
+        lic = (t.get("license") or "").lower()
+        if lic not in ("by", "cc0", "pdm") or not t.get("url"):
+            continue
+        d = t.get("duration")
+        if d and not (25000 <= int(d) <= 420000):
+            continue
+        name = "CC0" if lic in ("cc0", "pdm") else f"CC BY {t.get('license_version') or ''}".strip()
+        db.add_track(dict(id=f"openverse:{t['id']}", source="jamendo", title=t.get("title") or "Untitled",
+                          artist=t.get("creator") or "Unknown", license=name,
+                          page=t.get("foreign_landing_url") or t.get("url"),
+                          audio_url=t["url"], genre=genre))
+        added += 1
+    print(f"[music]   -> openverse usable {added}")
+    return added
+
+CCM_TAGS = {"lofi": "chill,instrumental", "chillout": "chill", "ambient": "ambient", "piano": "piano"}
+
+def _fetch_ccmixter(genre):
+    """ccMixter API (CC BY / CC0 only). No key needed."""
+    try:
+        r = requests.get("https://ccmixter.org/api/query", headers=HEAD, timeout=40, params=dict(
+            f="json", tags=CCM_TAGS.get(genre, genre), limit=50, sort="rank", offset=random.choice([0, 0, 50])))
+        j = r.json()
+    except Exception as e:
+        print(f"[music] ccmixter failed: {e}")
+        return 0
+    items = j if isinstance(j, list) else []
+    print(f"[music] ccmixter genre={genre}: HTTP {r.status_code}, results={len(items)}")
+    added = 0
+    for t in items:
+        lu = (t.get("license_url") or "").lower()
+        lic = "CC0" if "publicdomain/zero" in lu else ("CC BY" if "/licenses/by/" in lu else None)
+        files = t.get("files") or []
+        url = files[0].get("download_url") if files else None
+        if not lic or not url or not url.lower().endswith((".mp3", ".ogg", ".wav", ".flac")):
+            continue
+        db.add_track(dict(id=f"ccmixter:{t.get('upload_id')}", source="jamendo", title=t.get("upload_name") or "Untitled",
+                          artist=t.get("user_name") or "Unknown", license=lic,
+                          page=t.get("file_page_url") or "", audio_url=url, genre=genre))
+        added += 1
+    print(f"[music]   -> ccmixter usable {added}")
+    return added
+
+def _fetch_remote(genre):
+    n = _fetch_jamendo(genre)
+    if n == 0:
+        n = _fetch_openverse(genre)
+    if n == 0:
+        n = _fetch_ccmixter(genre)
+    return n
+
 def _scan_local():
     for p in glob.glob(os.path.join(LIB, "*")):
         if p.lower().endswith((".mp3", ".wav", ".m4a", ".ogg", ".flac")):
@@ -95,7 +160,7 @@ def pick_track(genre):
                 if path:
                     return t, path
         try:
-            _fetch_jamendo(g)
+            _fetch_remote(g)
         except Exception as e:
             print("[music] jamendo error:", e)
             continue
