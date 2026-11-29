@@ -1,0 +1,36 @@
+import os
+
+def env(key, default=""):
+    return os.environ.get(key, default).strip()
+
+# --- Limits ---------------------------------------------------------------
+MAX_TRACK_USES = 2                         # one track -> at most 2 videos
+YT_DAILY_CAP = int(env("YT_DAILY_CAP", "4"))     # 3 Shorts + 1 long mix slot; quality > quantity
+IG_DAILY_CAP = int(env("IG_DAILY_CAP", "3"))     # Instagram allows 100/day; 3 good ones beat 25 weak ones
+VIDEO_MIN_SEC = 20
+VIDEO_MAX_SEC = 40
+
+# --- Keys (set as GitHub Secrets) -------------------------------------------
+JAMENDO_CLIENT_ID = env("JAMENDO_CLIENT_ID")
+YOUTUBE_API_KEY = env("YOUTUBE_API_KEY")          # for trend research + stats (read-only)
+YT_CLIENT_ID = env("YT_CLIENT_ID")
+YT_CLIENT_SECRET = env("YT_CLIENT_SECRET")
+YT_REFRESH_TOKEN = env("YT_REFRESH_TOKEN")
+IG_USER_ID = env("IG_USER_ID")
+IG_ACCESS_TOKEN = env("IG_ACCESS_TOKEN")
+GEMINI_API_KEY = env("GEMINI_API_KEY")
+GEMINI_MODEL = env("GEMINI_MODEL", "gemini-2.0-flash")
+GROQ_API_KEY = env("GROQ_API_KEY")
+GROQ_MODEL = env("GROQ_MODEL", "llama-3.3-70b-versatile")
+
+GRAPH = "https://graph.facebook.com/v21.0"
+
+# ONE niche per channel builds a loyal audience (YouTube recommends by audience, not by random mix).
+# Change via env NICHE_GENRES, e.g. "phonk,trap" or "lofi,chillout,ambient,piano".
+GENRES = [g.strip() for g in env("NICHE_GENRES", "lofi,chillout,ambient,piano").split(",") if g.strip()]
+
+def yt_enabled():
+    return bool(YT_CLIENT_ID and YT_CLIENT_SECRET and YT_REFRESH_TOKEN)
+
+def ig_enabled():
+    return bool(IG_USER_ID and IG_ACCESS_TOKEN)

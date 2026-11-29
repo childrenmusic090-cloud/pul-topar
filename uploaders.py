@@ -1,0 +1,80 @@
+import os, time, requests
+import config
+
+# ------------------------------------------------------------------ YouTube
+def _yt_token():
+    r = requests.post("https://oauth2.googleapis.com/token", timeout=30, data=dict(
+        client_id=config.YT_CLIENT_ID, client_secret=config.YT_CLIENT_SECRET,
+        refresh_token=config.YT_REFRESH_TOKEN, grant_type="refresh_token"))
+    r.raise_for_status()
+    return r.json()["access_token"]
+
+def upload_youtube(path, title, description, tags, shorts=True):
+    token = _yt_token()
+    if shorts and "#shorts" not in description.lower():
+        description += "\n#Shorts"
+    meta = {"snippet": {"title": title[:100], "description": description[:4900],
+                        "tags": [t.lstrip("#") for t in tags][:15], "categoryId": "10",
+                        "defaultLanguage": "en", "defaultAudioLanguage": "en"},
+            "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False}}
+    size = os.path.getsize(path)
+    r = requests.post("https://www.googleapis.com/upload/youtube/v3/videos",
+                      params={"uploadType": "resumable", "part": "snippet,status"},
+                      headers={"Authorization": f"Bearer {token}",
+                               "X-Upload-Content-Length": str(size),
+                               "X-Upload-Content-Type": "video/mp4"},
+                      json=meta, timeout=60)
+    r.raise_for_status()
+    with open(path, "rb") as f:
+        up = requests.put(r.headers["Location"], data=f, timeout=600,
+                          headers={"Content-Type": "video/mp4", "Content-Length": str(size)})
+    up.raise_for_status()
+    return up.json()["id"]
+
+# ---------------------------------------------------------------- Instagram
+def upload_instagram(path, caption):
+    """Reels upload straight from the local file (resumable upload, no public URL needed)."""
+    tok = config.IG_ACCESS_TOKEN
+    r = requests.post(f"{config.GRAPH}/{config.IG_USER_ID}/media", timeout=60, data=dict(
+        media_type="REELS", upload_type="resumable", caption=caption[:2200],
+        share_to_feed="true", access_token=tok))
+    r.raise_for_status()
+    j = r.json()
+    cid, uri = j["id"], j["uri"]
+    size = os.path.getsize(path)
+    with open(path, "rb") as f:
+        up = requests.post(uri, data=f, timeout=600, headers={
+            "Authorization": f"OAuth {tok}", "offset": "0", "file_size": str(size)})
+    up.raise_for_status()
+    for _ in range(40):                      # wait until Instagram finishes processing
+        s = requests.get(f"{config.GRAPH}/{cid}", timeout=30,
+                         params={"fields": "status_code,status", "access_token": tok}).json()
+        code = s.get("status_code")
+        if code == "FINISHED":
+            break
+        if code in ("ERROR", "EXPIRED"):
+            raise RuntimeError(f"Instagram processing failed: {s}")
+        time.sleep(6)
+    else:
+        raise RuntimeError("Instagram processing timeout")
+    p = requests.post(f"{config.GRAPH}/{config.IG_USER_ID}/media_publish", timeout=60,
+                      data=dict(creation_id=cid, access_token=tok))
+    p.raise_for_status()
+    return p.json()["id"]
+
+# -------------------------------------------------------------------- stats
+def yt_stats(video_ids):
+    if not config.YOUTUBE_API_KEY or not video_ids:
+        return {}
+    r = requests.get("https://www.googleapis.com/youtube/v3/videos", timeout=30, params=dict(
+        part="statistics", id=",".join(video_ids[:50]), key=config.YOUTUBE_API_KEY))
+    r.raise_for_status()
+    return {v["id"]: (int(v["statistics"].get("viewCount", 0)),
+                      int(v["statistics"].get("likeCount", 0))) for v in r.json().get("items", [])}
+
+def ig_stats(media_id):
+    r = requests.get(f"{config.GRAPH}/{media_id}", timeout=30, params=dict(
+        fields="like_count,comments_count", access_token=config.IG_ACCESS_TOKEN))
+    r.raise_for_status()
+    j = r.json()
+    return 0, int(j.get("like_count", 0))
