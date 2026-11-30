@@ -109,3 +109,19 @@ def future_pub_slots():
     with conn() as c:
         return [r[0] for r in c.execute(
             "SELECT pub_at FROM posts WHERE pub_at IS NOT NULL AND pub_at>=?", (now,))]
+
+def upcoming_posts(limit=6):
+    now = datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:00:00Z")
+    with conn() as c:
+        return [dict(r) for r in c.execute(
+            "SELECT title, kind, pub_at FROM posts WHERE pub_at IS NOT NULL AND pub_at>=? ORDER BY pub_at LIMIT ?",
+            (now, limit))]
+
+def top_posts(limit=5):
+    with conn() as c:
+        return [dict(r) for r in c.execute(
+            "SELECT title, kind, views, likes FROM posts WHERE platform='youtube' ORDER BY views DESC LIMIT ?", (limit,))]
+
+def total_posts():
+    with conn() as c:
+        return c.execute("SELECT COUNT(*) FROM posts WHERE platform='youtube'").fetchone()[0]

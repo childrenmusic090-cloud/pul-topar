@@ -4,9 +4,15 @@
    python main.py --mode short --count 1    (Shorts / Reels)
    python main.py --mode long --demo        (offline test, synthetic music, no uploads)"""
 import argparse, os, subprocess, traceback, random
-import config, db, trends, captions, music, render, uploaders, schedule, aimusic
+import time
+import config, db, trends, captions, music, render, uploaders, schedule, aimusic, control, notify
 
 TMP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tmp")
+REPORT = []          # human-readable lines for the Telegram summary
+
+def note(text):
+    print(text)
+    REPORT.append(text)
 
 def refresh_stats():
     try:
@@ -120,6 +126,7 @@ def run_long(count, demo=False):
                 if f and os.path.exists(f):
                     os.remove(f)
     print(f"Done. Long videos uploaded this run: {made}")
+    return made
 
 
 # ----------------------------------------------------------------------------- AUTO
@@ -161,6 +168,7 @@ def run_auto(count, demo=False):
             style = render.pick_style(genre, style_perf)
             hue = render.GENRE_HUES.get(genre, (0.0, 1.0))
             print(f"[{n}] composed {info['seconds']:.0f}s | {genre} | {spec['bpm']} bpm | {spec['mode']} | visual style: {style}")
+            REPORT.append(f"🎼 Yangi trek: {genre}, {spec['bpm']} bpm, video uslubi: {style}")
             footer = f"{track['title']} - {track['artist']}"[:60]
 
             # ---------- 1) LONG video
@@ -184,6 +192,7 @@ def run_auto(count, demo=False):
                     vid = uploaders.upload_youtube(out, title, desc, cap["hashtags"], shorts=False, publish_at=when_iso)
                     long_url = f"https://youtu.be/{vid}"
                     print("   long  YouTube OK", vid)
+                    REPORT.append(f"▶️ Uzun video yuklandi: {title}\n{long_url}\n⏰ Ochiladi: {control.fmt_local(when_iso)}")
                     try:
                         uploaders.set_thumbnail(vid, thumb)
                         print("   thumbnail set")
@@ -192,8 +201,9 @@ def run_auto(count, demo=False):
                     db.add_post(track["id"], "youtube", vid, title, genre, label, pub_hour=when.hour,
                                 kind="long", pub_at=when_iso)
                     made += 1
-            except Exception:
+            except Exception as e:
                 traceback.print_exc()
+                REPORT.append(f"❌ Uzun video xatosi: {str(e)[:250]}")
 
             # ---------- 2) SHORT (teaser of the same track, points to the long one)
             try:
@@ -209,6 +219,7 @@ def run_auto(count, demo=False):
                 else:
                     vid = uploaders.upload_youtube(out, cap["title"], desc, cap["hashtags"], shorts=True, publish_at=when_iso)
                     print("   short YouTube OK", vid)
+                    REPORT.append(f"📱 Short yuklandi: {cap['title']}\nhttps://youtube.com/shorts/{vid}\n⏰ Ochiladi: {control.fmt_local(when_iso)}")
                     db.add_post(track["id"], "youtube", vid, cap["title"], genre, label, pub_hour=when.hour,
                                 kind="short", pub_at=when_iso)
                     if config.ig_enabled() and db.count_today("instagram") < config.IG_DAILY_CAP:
@@ -219,15 +230,18 @@ def run_auto(count, demo=False):
                         except Exception as e:
                             print("   Instagram failed:", e)
                     made += 1
-            except Exception:
+            except Exception as e:
                 traceback.print_exc()
-        except Exception:
+                REPORT.append(f"❌ Short xatosi: {str(e)[:250]}")
+        except Exception as e:
             traceback.print_exc()
+            REPORT.append(f"❌ Xato: {str(e)[:250]}")
         finally:
             for f in files:
                 if f and os.path.exists(f):
                     os.remove(f)
     print(f"Done. Videos uploaded this run: {made}")
+    return made
 
 # ---------------------------------------------------------------------------- SHORT
 def run_short(count, demo=False):
@@ -299,6 +313,32 @@ def run_short(count, demo=False):
             if out and os.path.exists(out):
                 os.remove(out)
     print(f"Done. Published videos this run: {made}")
+    return made
+
+def entry(mode, count, demo):
+    runners = {"auto": run_auto, "long": run_long, "short": run_short}
+    if not demo and control.is_paused():
+        msg = "⏸ Bot pauzada, bu safar ish o'tkazib yuborildi. Davom ettirish: /resume"
+        print(msg)
+        notify.send(msg)
+        control.record_run(mode, "paused", msg)
+        return
+    ok, made = True, 0
+    try:
+        made = runners[mode](count, demo) or 0
+    except Exception as e:
+        ok = False
+        traceback.print_exc()
+        REPORT.append(f"❌ Bot xatosi: {str(e)[:300]}")
+    if demo:
+        return
+    if not REPORT:
+        REPORT.append("Bu safar yangi video yuklanmadi (kunlik limit, trek topilmadi yoki sozlama yetishmaydi). Log'ni Actions'da ko'ring.")
+    status = "error" if (not ok or any(r.startswith("❌") for r in REPORT)) else ("ok" if made else "empty")
+    head = {"ok": "✅ PUL TOPAR ishladi", "error": "❌ PUL TOPAR: xato bor", "empty": "⚠️ PUL TOPAR: video chiqmadi"}[status]
+    summary = "\n\n".join(REPORT)
+    notify.send(f"{head} ({mode})\n\n{summary}")
+    control.record_run(mode, status, summary)
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
@@ -306,4 +346,4 @@ if __name__ == "__main__":
     ap.add_argument("--count", type=int, default=1)
     ap.add_argument("--demo", action="store_true")
     a = ap.parse_args()
-    {"auto": run_auto, "long": run_long, "short": run_short}[a.mode](a.count, a.demo)
+    entry(a.mode, a.count, a.demo)

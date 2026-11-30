@@ -42,3 +42,5 @@ LONG_MAX_SEC = 360         # longer tracks are cut (with fade-out) at 6 minutes
 PUBLISH_HOURS_UTC = [13, 15, 17, 19, 21, 23]
 
 ARTIST_NAME = env("ARTIST_NAME", "PUL TOPAR")     # shown as the artist of the original (AI-composed) tracks
+
+LOCAL_UTC_OFFSET = int(env("LOCAL_UTC_OFFSET", "5"))   # only for showing times in Telegram (Tashkent = UTC+5)
