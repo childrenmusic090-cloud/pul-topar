@@ -19,8 +19,15 @@ HELP = ("🤖 PUL TOPAR boshqaruvi\n\n"
         "Eslatma: buyruqlarga javob 5-15 daqiqagacha kechikishi mumkin. Videolar chiqqani haqida xabar esa darhol keladi.")
 
 def tg(method, **params):
-    r = requests.post(f"{API}/{method}", data=params, timeout=40)
-    return r.json() if r.status_code == 200 else {"ok": False, "result": []}
+    try:
+        r = requests.post(f"{API}/{method}", data=params, timeout=40)
+        j = r.json()
+    except Exception:
+        print(f"[tg] {method}: request failed")
+        return {"ok": False, "result": []}
+    if not j.get("ok"):
+        print(f"[tg] {method} FAILED: {j.get('error_code')} {j.get('description')}")
+    return j
 
 def reply(text):
     notify.send(text, OWNER)
@@ -138,8 +145,12 @@ def process(updates, state):
     for u in updates:
         state["offset"] = u["update_id"] + 1
         msg = u.get("message") or {}
-        if str(msg.get("chat", {}).get("id", "")) != OWNER:
-            continue                                   # strangers are ignored silently
+        cid = str(msg.get("chat", {}).get("id", ""))
+        if cid != OWNER:
+            if cid:
+                notify.send("⛔ Ruxsat yo'q. Sizning chat ID'ingiz: " + cid + "\nAgar bu siz bo'lsangiz va bot egasi ham siz bo'lsangiz, "
+                            "shu raqamni GitHub'dagi TELEGRAM_CHAT_ID secretiga qo'ying.", cid)
+            continue
         text, files = handle(msg.get("text", ""))
         reply(text)
         changed += files
@@ -150,7 +161,7 @@ def heartbeat(state):
     if control.is_paused():
         return
     last = control.load_last()
-    now = datetime.datetime.utcnow()
+    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
     if not last:
         return
     age_h = (now - control.parse_iso(last["time"])).total_seconds() / 3600
@@ -165,14 +176,16 @@ def main():
     state = control.load_tg_state()
     res = tg("getUpdates", offset=state.get("offset", 0), timeout=0, allowed_updates=json.dumps(["message"]))
     updates = res.get("result", []) if res.get("ok") else []
+    print(f"[tg] getUpdates ok={res.get('ok')}, new messages: {len(updates)}")
     before = dict(state)
     changed = process(updates, state)
     heartbeat(state)
-    if not state.get("menu_set"):
-        tg("setMyCommands", commands=json.dumps([{"command": c, "description": d} for c, d in (
+    if not state.get("menu_ok"):
+        r = tg("setMyCommands", commands=json.dumps([{"command": c, "description": d} for c, d in (
             ("status", "Bot holati"), ("next", "Keyingi rejalar"), ("stats", "Statistika"), ("last", "Oxirgi ish"),
             ("run", "Hoziroq ishga tushirish"), ("pause", "To'xtatib turish"), ("resume", "Davom ettirish"))]))
-        state["menu_set"] = True
+        if r.get("ok"):
+            state["menu_ok"] = True
     if state != before:
         control.save_tg_state(state)
         changed.append(control.TG_STATE_PATH)
