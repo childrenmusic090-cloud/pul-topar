@@ -44,3 +44,8 @@ PUBLISH_HOURS_UTC = [13, 15, 17, 19, 21, 23]
 ARTIST_NAME = env("ARTIST_NAME", "PUL TOPAR")     # shown as the artist of the original (AI-composed) tracks
 
 LOCAL_UTC_OFFSET = int(env("LOCAL_UTC_OFFSET", "5"))   # only for showing times in Telegram (Tashkent = UTC+5)
+
+# --- Music engine / delivery --------------------------------------------------------
+LYRIA_MODEL = env("LYRIA_MODEL", "lyria-3.5")      # Gemini API music model (paid: ~$0.08 per full song, no free tier)
+USE_LYRIA = env("USE_LYRIA", "auto")               # "auto": try Lyria when a Gemini key exists, else built-in composer; "0": never
+TG_SEND_VIDEOS = env("TG_SEND_VIDEOS", "1")        # "1": also send the finished videos to Telegram (manual-upload safety net)

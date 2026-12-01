@@ -2,10 +2,14 @@ import os, time, requests
 import config
 
 # ------------------------------------------------------------------ YouTube
+_PRINTED = []
+
 def _yt_token():
-    print(f"[yt] secret lengths: client_id={len(config.YT_CLIENT_ID)} (expected ~72), "
-          f"client_secret={len(config.YT_CLIENT_SECRET)} (expected ~35), "
-          f"refresh_token={len(config.YT_REFRESH_TOKEN)} (expected ~100+)")
+    if not _PRINTED:
+        _PRINTED.append(1)
+        print(f"[yt] secret lengths: client_id={len(config.YT_CLIENT_ID)} (expected ~72), "
+              f"client_secret={len(config.YT_CLIENT_SECRET)} (expected ~35), "
+              f"refresh_token={len(config.YT_REFRESH_TOKEN)} (expected ~100+)")
     r = requests.post("https://oauth2.googleapis.com/token", timeout=30, data=dict(
         client_id=config.YT_CLIENT_ID, client_secret=config.YT_CLIENT_SECRET,
         refresh_token=config.YT_REFRESH_TOKEN, grant_type="refresh_token"))
@@ -37,6 +41,41 @@ def upload_youtube(path, title, description, tags, shorts=True, publish_at=None)
                           headers={"Content-Type": "video/mp4", "Content-Length": str(size)})
     up.raise_for_status()
     return up.json()["id"]
+
+def yt_status(video_ids):
+    """Real state of our own videos (works for private/scheduled ones too): privacy, schedule, views, likes."""
+    out = {}
+    if not video_ids:
+        return out
+    token = _yt_token()
+    for i in range(0, len(video_ids), 50):
+        r = requests.get("https://www.googleapis.com/youtube/v3/videos", timeout=30,
+                         headers={"Authorization": f"Bearer {token}"},
+                         params=dict(part="status,statistics", id=",".join(video_ids[i:i + 50])))
+        if r.status_code != 200:
+            raise RuntimeError(f"HTTP {r.status_code}: {r.text[:200]}")
+        for v in r.json().get("items", []):
+            st, sx = v.get("status", {}), v.get("statistics", {})
+            out[v["id"]] = dict(privacy=st.get("privacyStatus"), publish_at=st.get("publishAt"),
+                                upload=st.get("uploadStatus"), reject=st.get("rejectionReason"),
+                                failure=st.get("failureReason"), views=int(sx.get("viewCount", 0)),
+                                likes=int(sx.get("likeCount", 0)))
+    return out
+
+def yt_channel():
+    token = _yt_token()
+    r = requests.get("https://www.googleapis.com/youtube/v3/channels", timeout=30,
+                     headers={"Authorization": f"Bearer {token}"}, params=dict(part="snippet,statistics", mine="true"))
+    if r.status_code != 200:
+        raise RuntimeError(f"HTTP {r.status_code}: {r.text[:200]}")
+    items = r.json().get("items", [])
+    if not items:
+        raise RuntimeError("no channel found for this account")
+    it = items[0]
+    sx = it.get("statistics", {})
+    return dict(title=it["snippet"].get("title", ""), subs=int(sx.get("subscriberCount", 0)),
+                views=int(sx.get("viewCount", 0)), videos=int(sx.get("videoCount", 0)),
+                hidden=bool(sx.get("hiddenSubscriberCount")))
 
 def set_thumbnail(video_id, path):
     """Needs a phone-verified channel (youtube.com/verify)."""

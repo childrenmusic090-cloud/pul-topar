@@ -40,6 +40,69 @@ def normalize_spec(spec, genre, rng):
     swing = num("swing", 0.0, 0.3, rng.uniform(*st["swing"]) if st["swing"][1] else 0.0)
     return dict(style=style, bpm=bpm, mode=mode, key=key, progression=prog, swing=swing)
 
+NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+SCENE_NAMES = ["skyline", "sunset", "aurora", "glitch", "synthwave"]
+STYLE_DESC = {
+    "lofi": "lo-fi hip hop beat with dusty vinyl crackle, warm Fender Rhodes chords, soft boom-bap drums, a mellow upright bass and a gentle plucked melody",
+    "chillhop": "chillhop instrumental with bright jazzy electric piano, tight swung drums, warm bass, light guitar licks and airy pads",
+    "ambient": "ambient cinematic soundscape with evolving pads, soft bell textures, a deep sub drone and long reverb tails, no drums",
+    "phonk": "dark drift phonk with heavy distorted 808 bass, a Memphis-style cowbell melody, snappy claps, fast hi-hat rolls and eerie pads",
+    "synthwave": "retro synthwave with pulsing arpeggiated bass, gated-reverb snare, lush analog pads and a soaring lead synth"}
+
+def default_prompt(spec):
+    return (f"A 2-minute {STYLE_DESC[spec['style']]}. Tempo {spec['bpm']} BPM, in {NOTE_NAMES[spec['key']]} {spec['mode']}. "
+            "Clear structure: intro, build-up, main section with a memorable hook, short breakdown, final main section, outro. "
+            "Instrumental only, no vocals. Original composition.")
+
+def make_brief(genre, trend, rng):
+    """One LLM call returns BOTH the music brief and the matching visual theme (scene + colour),
+    so picture and sound always belong together. Falls back to templates without any key."""
+    raw = {}
+    try:
+        import captions, config
+        p = ("You are the creative director of a YouTube music channel. Today's chosen genre: %s. Trending hashtags: %s. "
+             "Trending keywords in popular music Shorts: %s. Popular title styles (do NOT copy): %s.\n"
+             "Design ONE original instrumental that matches what is trending right now in this genre, plus the visual theme for its video. "
+             "Never name real artists or songs. Return ONLY JSON: "
+             '{"style":"lofi|chillhop|ambient|phonk|synthwave","scene":"skyline|sunset|aurora|glitch|synthwave",'
+             '"bpm":int,"key":0-11,"mode":"minor|major","progression":[4 ints 0-6],"swing":0.0-0.25,'
+             '"flavor":"normal|slowed|sped_up","hue":0.0-1.0,"mood":"max 6 words",'
+             '"music_prompt":"one paragraph for an AI music model: genre blend, specific instruments, BPM, key, mood, '
+             'structure with sections, about 2 minutes, instrumental only, original, no artist names"}') % (
+            genre, ", ".join(trend.get("hashtags", [])[:10]),
+            ", ".join(f"{k}({v})" for k, v in list(trend.get("keywords", {}).items())[:10]) or "none",
+            " | ".join(trend.get("title_samples", [])[:5]))
+        for fn, ok in ((captions._gemini, config.GEMINI_API_KEY), (captions._groq, config.GROQ_API_KEY)):
+            if not ok:
+                continue
+            try:
+                txt = re.sub(r"^```json|```$", "", fn(p).strip(), flags=re.M).strip()
+                raw = json.loads(txt)
+                break
+            except Exception as e:
+                print(f"[aimusic] {fn.__name__} brief failed: {e}")
+    except Exception as e:
+        print("[aimusic] LLM brief skipped:", e)
+    raw = raw if isinstance(raw, dict) else {}
+    brief = normalize_spec(raw, genre, rng)
+    brief["scene"] = raw.get("scene") if raw.get("scene") in SCENE_NAMES else None
+    try:
+        h = float(raw.get("hue"))
+        brief["hue"] = h % 1.0
+    except Exception:
+        brief["hue"] = None
+    brief["flavor"] = raw.get("flavor") if raw.get("flavor") in ("normal", "slowed", "sped_up") else "normal"
+    if brief["style"] not in ("lofi", "chillhop") and brief["flavor"] == "slowed" and rng.random() < 0.5:
+        brief["flavor"] = "normal"
+    brief["mood"] = str(raw.get("mood", ""))[:40]
+    mp = str(raw.get("music_prompt", "")).strip()
+    if len(mp) < 40:
+        mp = default_prompt(brief)
+    if "instrumental" not in mp.lower():
+        mp += " Instrumental only, no vocals."
+    brief["music_prompt"] = mp[:1500] + " Original composition; do not imitate any existing song or artist."
+    return brief
+
 def make_spec(genre, trend, rng):
     """Ask the free LLM for trend-aware parameters; always falls back to random."""
     raw = {}
@@ -199,6 +262,7 @@ def compose(spec, out_wav, target_sec=150, seed=None):
     seed = seed if seed is not None else random.randrange(10 ** 9)
     rng = random.Random(seed)
     nrng = np.random.default_rng(seed)
+    spec = dict(spec)
     style, bpm, mode, key, prog, swing = (spec[k] for k in ("style", "bpm", "mode", "key", "progression", "swing"))
     st = STYLES[style]
     beat = 60.0 / bpm
@@ -330,6 +394,15 @@ def compose(spec, out_wav, target_sec=150, seed=None):
         left, right = np.interp(idx, np.arange(N), left), np.interp(idx, np.arange(N), right)
     cut = int((total + 2.5) * SR)
     left, right = left[:cut].astype(np.float32), right[:cut].astype(np.float32)
+    flavor = spec.get("flavor", "normal")
+    if flavor in ("slowed", "sped_up"):               # trending Shorts production styles
+        fct = 0.84 if flavor == "slowed" else 1.22
+        pos = np.arange(0, len(left) - 1, fct)
+        left, right = np.interp(pos, np.arange(len(left)), left).astype(np.float32), np.interp(pos, np.arange(len(right)), right).astype(np.float32)
+        if flavor == "slowed":
+            ir = make_ir(2.6, nrng)
+            left = lowpass(left, 5200) + 0.28 * fft_conv(left, ir)
+            right = lowpass(right, 5200) + 0.28 * fft_conv(right, ir[::-1].copy())
     fi, fo = int(0.4 * SR), int(3.0 * SR)
     for arr in (left, right):
         arr[:fi] *= np.linspace(0, 1, fi, dtype=np.float32)

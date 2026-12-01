@@ -125,3 +125,9 @@ def top_posts(limit=5):
 def total_posts():
     with conn() as c:
         return c.execute("SELECT COUNT(*) FROM posts WHERE platform='youtube'").fetchone()[0]
+
+def recent_youtube_posts(limit=12):
+    with conn() as c:
+        return [dict(r) for r in c.execute(
+            "SELECT id, remote_id, title, kind, pub_at, views, likes, ts FROM posts "
+            "WHERE platform='youtube' AND remote_id IS NOT NULL ORDER BY id DESC LIMIT ?", (limit,))]

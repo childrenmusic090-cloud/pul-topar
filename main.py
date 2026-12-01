@@ -5,7 +5,7 @@
    python main.py --mode long --demo        (offline test, synthetic music, no uploads)"""
 import argparse, os, subprocess, traceback, random
 import time
-import config, db, trends, captions, music, render, uploaders, schedule, aimusic, control, notify
+import config, db, trends, captions, music, render, uploaders, schedule, aimusic, control, notify, lyria
 
 TMP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tmp")
 REPORT = []          # human-readable lines for the Telegram summary
@@ -18,19 +18,23 @@ def refresh_stats():
     try:
         posts = db.stale_posts()
         yt = [p for p in posts if p["platform"] == "youtube"]
-        res = uploaders.yt_stats([p["remote_id"] for p in yt])
+        res = uploaders.yt_status([p["remote_id"] for p in yt])
         for p in yt:
-            if p["remote_id"] in res:
-                db.update_stats(p["id"], *res[p["remote_id"]])
+            s = res.get(p["remote_id"])
+            if s:
+                db.update_stats(p["id"], s["views"], s["likes"])
+    except Exception as e:
+        print("[stats] youtube skipped:", str(e)[:150])
+    try:
         if config.ig_enabled():
-            for p in [p for p in posts if p["platform"] == "instagram"][:20]:
+            for p in [p for p in db.stale_posts() if p["platform"] == "instagram"][:20]:
                 try:
                     v, l = uploaders.ig_stats(p["remote_id"])
                     db.update_stats(p["id"], v, l)
                 except Exception:
                     pass
     except Exception as e:
-        print("[stats] skipped:", e)
+        print("[stats] instagram skipped:", e)
 
 def make_demo_track():
     os.makedirs(TMP, exist_ok=True)
@@ -130,9 +134,20 @@ def run_long(count, demo=False):
 
 
 # ----------------------------------------------------------------------------- AUTO
+def deliver(path, title, desc, kind):
+    """Safety net while YouTube may keep API uploads private: send the finished video to Telegram."""
+    if config.TG_SEND_VIDEOS != "1":
+        return
+    r = notify.send_video(path, f"{'📱 Short' if kind == 'short' else '▶️ Uzun video'} tayyor: {title}\n(YouTube'da ochiq ko'rinmasa, shuni qo'lda joylang)")
+    if r is True:
+        if kind == "short":
+            notify.send(f"Tavsif (nusxalab qo'ying):\n{desc}")
+    elif r == "too_big":
+        REPORT.append(f"ℹ️ {kind} video Telegram uchun juda katta (50 MB+), yuborilmadi.")
+
 def run_auto(count, demo=False):
-    """Trend -> LLM picks the musical spec -> original track composed by code -> visual style chosen by
-    genre/performance -> one long video AND one Short from the same track (each scheduled at a learned hour)."""
+    """Trend -> creative brief (music + matching visual theme) -> track (Lyria if available, else built-in composer)
+    -> scene video -> one long video AND one Short from the same track, each scheduled at a learned hour."""
     db.init()
     trend = trends.get_trends()
     if not demo:
@@ -148,27 +163,41 @@ def run_auto(count, demo=False):
         try:
             rng = random.Random()
             genre = trends.choose_genre(trend)
-            spec = aimusic.make_spec(genre, trend, rng)
-            genre = spec["style"]
+            brief = aimusic.make_brief(genre, trend, rng)
+            genre = brief["style"]
             os.makedirs(TMP, exist_ok=True)
-            wav = None
-            for attempt in range(2):                      # quality gate on the generated audio
-                seed = random.randrange(10 ** 9)
+            seed = random.randrange(10 ** 9)
+            audio, engine = None, "built-in composer"
+            if not demo and config.USE_LYRIA != "0" and config.GEMINI_API_KEY:
+                mp3 = os.path.join(TMP, f"lyria_{seed}.mp3")
+                files.append(mp3)
+                try:
+                    model = lyria.generate(brief["music_prompt"], mp3)
+                    if render.audio_ok(render.decode_audio(mp3)):
+                        audio, engine = mp3, f"Lyria ({model})"
+                    else:
+                        print("   Lyria audio too weak, using the built-in composer")
+                except Exception as e:
+                    print(f"   Lyria unavailable: {notify.redact(str(e))[:200]}")
+                    REPORT.append("ℹ️ Lyria ulanmadi (pullik, billing yoqilmagan bo'lishi mumkin): ichki bastakor ishlatildi.")
+            if audio is None:
                 wav = os.path.join(TMP, f"ai_{seed}.wav")
                 files.append(wav)
-                info = aimusic.compose(spec, wav, target_sec=30 if demo else 150, seed=seed)
-                if demo or render.audio_ok(render.decode_audio(wav)):
-                    break
-                print("   generated audio too weak, composing again")
-            cap = captions.make_caption({"title": f"{genre} instrumental"}, genre, trend)
+                for attempt in range(2):
+                    aimusic.compose(brief, wav, target_sec=30 if demo else 150, seed=seed + attempt)
+                    if demo or render.audio_ok(render.decode_audio(wav)):
+                        break
+                    print("   generated audio too weak, composing again")
+                audio = wav
+            secs = len(render.decode_audio(audio)) / render.SR
+            cap = captions.make_caption({"title": f"{genre} instrumental, {brief.get('mood', '')}"}, genre, trend)
             track = {"id": f"ai:{seed}", "source": "ai", "title": cap["hook"], "artist": config.ARTIST_NAME,
-                     "license": "original", "page": "", "audio_url": wav, "genre": genre}
+                     "license": "original", "page": "", "audio_url": audio, "genre": genre}
             db.add_track(track)
-            db.bump_use(track["id"], 2)                   # used by exactly 2 videos: never picked again
-            style = render.pick_style(genre, style_perf)
-            hue = render.GENRE_HUES.get(genre, (0.0, 1.0))
-            print(f"[{n}] composed {info['seconds']:.0f}s | {genre} | {spec['bpm']} bpm | {spec['mode']} | visual style: {style}")
-            REPORT.append(f"🎼 Yangi trek: {genre}, {spec['bpm']} bpm, video uslubi: {style}")
+            db.bump_use(track["id"], 2)
+            style = render.pick_style(genre, style_perf, suggested=brief.get("scene"))
+            print(f"[{n}] track {secs:.0f}s via {engine} | {genre} | {brief['bpm']} bpm | flavor {brief['flavor']} | scene {style}")
+            REPORT.append(f"🎼 Yangi trek ({engine}): {genre}, {brief['bpm']} bpm, sahna: {style}" + (f", kayfiyat: {brief['mood']}" if brief.get("mood") else ""))
             footer = f"{track['title']} - {track['artist']}"[:60]
 
             # ---------- 1) LONG video
@@ -181,14 +210,15 @@ def run_auto(count, demo=False):
                 when, when_iso = schedule.pick_publish_time("long")
                 out = os.path.join(TMP, f"long_{seed}.mp4"); thumb = out[:-4] + ".jpg"
                 files += [out, thumb]
-                label, dur = render.render(wav, out, hook=cap["hook"], footer=footer, size=(1280, 720), fps=24,
+                label, dur = render.render(audio, out, hook=cap["hook"], footer=footer, size=(1280, 720), fps=24, crf=27,
                                            full=True, dur=8 if demo else config.LONG_MAX_SEC, thumb_path=thumb,
-                                           thumb_text=cap["hook"], style=style, hue_range=hue,
+                                           thumb_text=cap["hook"], style=style, hue=brief.get("hue"),
                                            cta="Subscribe for new music every day")
                 print(f"   long  rendered {dur/60:.1f} min | goes public {when_iso}")
                 if demo:
                     print("   demo long:", out); files.remove(out); files.remove(thumb)
                 else:
+                    deliver(out, title, desc, "long")
                     vid = uploaders.upload_youtube(out, title, desc, cap["hashtags"], shorts=False, publish_at=when_iso)
                     long_url = f"https://youtu.be/{vid}"
                     print("   long  YouTube OK", vid)
@@ -197,7 +227,7 @@ def run_auto(count, demo=False):
                         uploaders.set_thumbnail(vid, thumb)
                         print("   thumbnail set")
                     except Exception as e:
-                        print("   thumbnail skipped:", e)
+                        print("   thumbnail skipped:", str(e)[:120])
                     db.add_post(track["id"], "youtube", vid, title, genre, label, pub_hour=when.hour,
                                 kind="long", pub_at=when_iso)
                     made += 1
@@ -211,12 +241,14 @@ def run_auto(count, demo=False):
                 out = os.path.join(TMP, f"short_{seed}.mp4")
                 files.append(out)
                 desc = captions.build_description(cap, track, extra=f"Full track: {long_url}" if long_url else "")
-                label, dur = render.render(wav, out, hook=cap["hook"], footer=footer, style=style, hue_range=hue,
-                                           dur=8 if demo else None, cta="Full track + new music daily - subscribe")
+                label, dur = render.render(audio, out, hook=cap["hook"], footer=footer, crf=24, style=style,
+                                           hue=brief.get("hue"), dur=8 if demo else None,
+                                           cta="Full track + new music daily - subscribe")
                 print(f"   short rendered {dur:.0f}s | goes public {when_iso}")
                 if demo:
                     print("   demo short:", out); files.remove(out)
                 else:
+                    deliver(out, cap["title"], desc, "short")
                     vid = uploaders.upload_youtube(out, cap["title"], desc, cap["hashtags"], shorts=True, publish_at=when_iso)
                     print("   short YouTube OK", vid)
                     REPORT.append(f"📱 Short yuklandi: {cap['title']}\nhttps://youtube.com/shorts/{vid}\n⏰ Ochiladi: {control.fmt_local(when_iso)}")

@@ -13,6 +13,7 @@ HELP = ("🤖 PUL TOPAR boshqaruvi\n\n"
         "/next - rejalashtirilgan videolar\n"
         "/stats - eng ko'p ko'rilgan videolar, eng yaxshi soat va uslub\n"
         "/last - oxirgi ish natijasi\n"
+        "/report - hisobotni hoziroq olish (har kuni Toshkent 10:00 da o'zi keladi)\n"
         "/run - botni hoziroq ishga tushirish\n"
         "/pause - to'xtatib turish\n"
         "/resume - davom ettirish\n\n"
@@ -89,15 +90,16 @@ def cmd_last():
         return "Hali birorta ish bajarilmagan."
     return f"Oxirgi ish: {control.fmt_local(last['time'])}\nHolat: {last['status']}\n\n{last.get('summary', '')}"
 
-def trigger_run():
+def trigger_run(workflow="run.yml"):
     repo, token = os.environ.get("GITHUB_REPOSITORY", ""), os.environ.get("GH_TOKEN", "")
     if not repo or not token:
         return "GitHub ma'lumotlari yo'q (GH_TOKEN/GITHUB_REPOSITORY)."
-    r = requests.post(f"https://api.github.com/repos/{repo}/actions/workflows/run.yml/dispatches",
+    r = requests.post(f"https://api.github.com/repos/{repo}/actions/workflows/{workflow}/dispatches",
                       headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"},
                       json={"ref": "main"}, timeout=30)
     if r.status_code == 204:
-        return "🚀 Bot ishga tushirildi. 20-30 daqiqada natija haqida xabar keladi."
+        return ("🚀 Bot ishga tushirildi. 20-30 daqiqada natija haqida xabar keladi." if workflow == "run.yml"
+                else "📊 Hisobot tayyorlanmoqda, 1-2 daqiqada keladi.")
     return f"❌ Ishga tushmadi (HTTP {r.status_code}): {r.text[:150]}"
 
 def commit_push(paths, message):
@@ -131,6 +133,8 @@ def handle(text):
         if control.is_paused():
             return "⏸ Bot pauzada. Avval /resume yuboring.", []
         return trigger_run(), []
+    if cmd == "/report":
+        return trigger_run("report.yml"), []
     if cmd == "/pause":
         control.set_paused(True)
         return "⏸ Bot pauzaga qo'yildi. Keyingi rejalashtirilgan ishlar o'tkazib yuboriladi. Qaytarish: /resume", [control.CONTROL_PATH]
@@ -182,7 +186,7 @@ def main():
     heartbeat(state)
     if not state.get("menu_ok"):
         r = tg("setMyCommands", commands=json.dumps([{"command": c, "description": d} for c, d in (
-            ("status", "Bot holati"), ("next", "Keyingi rejalar"), ("stats", "Statistika"), ("last", "Oxirgi ish"),
+            ("status", "Bot holati"), ("next", "Keyingi rejalar"), ("stats", "Statistika"), ("last", "Oxirgi ish"), ("report", "Hisobot"),
             ("run", "Hoziroq ishga tushirish"), ("pause", "To'xtatib turish"), ("resume", "Davom ettirish"))]))
         if r.get("ok"):
             state["menu_ok"] = True
