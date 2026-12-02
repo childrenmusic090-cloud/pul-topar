@@ -72,6 +72,12 @@ def make_brief(genre, trend, rng):
             genre, ", ".join(trend.get("hashtags", [])[:10]),
             ", ".join(f"{k}({v})" for k, v in list(trend.get("keywords", {}).items())[:10]) or "none",
             " | ".join(trend.get("title_samples", [])[:5]))
+        snd = trend.get("sound")
+        if snd:
+            p += ("\nMEASURED sound of today's top charts (analysis of real tracks): median tempo %s BPM, energy %s (0-1), "
+                  "brightness %s Hz, %d%% minor keys. Listener descriptions of the top tracks: %s. "
+                  "Steer the brief toward a similar tempo, energy and production feel, but keep it ORIGINAL." % (
+                      snd["bpm"], snd["energy"], snd["brightness"], int(snd["minor_share"] * 100), " | ".join(snd.get("descriptions", [])) or "n/a"))
         for fn, ok in ((captions._gemini, config.GEMINI_API_KEY), (captions._groq, config.GROQ_API_KEY)):
             if not ok:
                 continue

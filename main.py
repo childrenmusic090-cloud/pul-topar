@@ -10,6 +10,14 @@ import config, db, trends, captions, music, render, uploaders, schedule, aimusic
 TMP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tmp")
 REPORT = []          # human-readable lines for the Telegram summary
 
+class _Skip(Exception):
+    pass
+
+def long_due():
+    """Shorts are the main product; only ONE long video per week (on LONG_WEEKDAY, if none was made in the last 6 days)."""
+    import datetime
+    return datetime.datetime.utcnow().weekday() == config.LONG_WEEKDAY and db.longs_in_last_days(6) == 0
+
 def note(text):
     print(text)
     REPORT.append(text)
@@ -155,7 +163,9 @@ def run_auto(count, demo=False):
     style_perf = db.style_scores()
     made = 0
     for n in range(count):
-        if not demo and not (config.yt_enabled() and db.count_today("youtube") <= config.YT_DAILY_CAP - 2):
+        want_long = demo or long_due()
+        need = 2 if want_long else 1
+        if not demo and not (config.yt_enabled() and db.count_today("youtube") <= config.YT_DAILY_CAP - need):
             print("YouTube not configured or daily cap reached - stopping.")
             break
         files = []
@@ -195,7 +205,15 @@ def run_auto(count, demo=False):
                      "license": "original", "page": "", "audio_url": audio, "genre": genre}
             db.add_track(track)
             db.bump_use(track["id"], 2)
-            style = render.pick_style(genre, style_perf, suggested=brief.get("scene"))
+            recent = db.recent_styles(3)
+            style = render.pick_style(genre, style_perf, suggested=brief.get("scene"), recent=recent)
+            rank = None
+            if rng.random() < (0.7 if style in ("bounce", "notes", "ring") else 0.25):
+                rank = dict(title=rng.choice(["Sounds in this track", f"{genre.title()} sounds you know"]),
+                            labels=render.RANK_LABELS.get(genre, render.RANK_LABELS["lofi"]))
+            snd = trend.get("sound")
+            if snd:
+                REPORT.append(f"🎧 Trend tovushi (haqiqiy top treklar tahlili): ~{snd['bpm']} BPM, energiya {snd['energy']}, {snd['n']} ta trek")
             print(f"[{n}] track {secs:.0f}s via {engine} | {genre} | {brief['bpm']} bpm | flavor {brief['flavor']} | scene {style}")
             REPORT.append(f"🎼 Yangi trek ({engine}): {genre}, {brief['bpm']} bpm, sahna: {style}" + (f", kayfiyat: {brief['mood']}" if brief.get("mood") else ""))
             footer = f"{track['title']} - {track['artist']}"[:60]
@@ -203,6 +221,8 @@ def run_auto(count, demo=False):
             # ---------- 1) LONG video
             long_url = ""
             try:
+                if not want_long:
+                    raise _Skip()
                 title = captions.long_title(cap, track)
                 if title.lower() in db.recent_titles():
                     title = title[:92] + f" #{random.randint(2, 99)}"
@@ -231,6 +251,8 @@ def run_auto(count, demo=False):
                     db.add_post(track["id"], "youtube", vid, title, genre, label, pub_hour=when.hour,
                                 kind="long", pub_at=when_iso)
                     made += 1
+            except _Skip:
+                pass
             except Exception as e:
                 traceback.print_exc()
                 REPORT.append(f"❌ Uzun video xatosi: {str(e)[:250]}")
@@ -242,7 +264,7 @@ def run_auto(count, demo=False):
                 files.append(out)
                 desc = captions.build_description(cap, track, extra=f"Full track: {long_url}" if long_url else "")
                 label, dur = render.render(audio, out, hook=cap["hook"], footer=footer, crf=24, style=style,
-                                           hue=brief.get("hue"), dur=8 if demo else None,
+                                           hue=brief.get("hue"), dur=8 if demo else None, rank=rank,
                                            cta="Full track + new music daily - subscribe")
                 print(f"   short rendered {dur:.0f}s | goes public {when_iso}")
                 if demo:

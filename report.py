@@ -71,6 +71,10 @@ def build():
         if tr:
             kws = ", ".join(list(tr.get("keywords", {}))[:6]) or ", ".join(tr.get("hashtags", [])[:5])
             L.append(f"🔥 Bugungi trend: {kws}")
+            snd = tr.get("sound")
+            if snd:
+                tops = ", ".join(f"{t['title']} ({t['bpm']:.0f})" for t in snd.get("top", [])[:3])
+                L.append(f"🎧 Top treklar tahlili ({snd['n']} ta): o'rtacha ~{snd['bpm']} BPM, energiya {snd['energy']}, minor {int(snd['minor_share'] * 100)}%. Namunalar: {tops}")
     except Exception:
         pass
     return "\n".join(L)

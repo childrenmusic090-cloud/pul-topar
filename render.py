@@ -7,7 +7,7 @@ Palette, style, ring spacing etc. change from video to video."""
 import subprocess, random, math, os, colorsys
 import numpy as np, cv2
 from PIL import Image, ImageDraw, ImageFont
-import scenes
+import scenes, analyze
 
 W, H, FPS = 720, 1280, 30
 SR = 22050
@@ -25,6 +25,12 @@ TEMPLATES = {
 # hue ranges (0..1) that suit each genre; used so the look follows the music/trend
 GENRE_HUES = {"lofi": (0.55, 0.75), "chillhop": (0.0, 0.06), "ambient": (0.38, 0.52),
               "phonk": (0.97, 1.03), "synthwave": (0.72, 0.84)}
+RANK_LABELS = {
+    "lofi": ["Vinyl crackle", "Boom-bap kick", "Warm sub bass", "Rhodes chords", "Dreamy melody"],
+    "chillhop": ["Shaker groove", "Swung drums", "Jazzy keys", "Smooth bass", "Airy pads"],
+    "ambient": ["Deep drone", "Soft bells", "Slow pads", "Long reverb", "Night air"],
+    "phonk": ["Hi-hat roll", "Clap", "Cowbell", "808 bass", "Dark pad"],
+    "synthwave": ["Gated snare", "Analog pad", "Pulsing bass", "Neon arp", "Lead synth"]}
 FX_CHOICES = [["grain"], ["grain", "vhs"], ["vhs"], []]
 
 def random_palette(rnd, hue_range=(0.0, 1.0)):
@@ -34,14 +40,20 @@ def random_palette(rnd, hue_range=(0.0, 1.0)):
     return (rgb(h, 0.6, 0.07), rgb(h, sat * 0.6, 1.0), rgb(h + 0.03, sat * 0.4, 1.0),
             rgb(h + 0.5, 0.7, 1.0)), f"hue{int(h * 360)}"
 
-def pick_style(genre, scores, rnd=random, suggested=None):
-    """Scene follows the music theme. The LLM's suggestion wins most of the time; otherwise the genre's scene.
-    A little weight goes to scenes that earned more views before."""
+def pick_style(genre, scores, rnd=random, suggested=None, recent=()):
+    """Picks the video FORMAT. Mood scene of the genre, bouncing-ball machine, falling notes or rings.
+    Formats used in the last posts are strongly avoided so the channel never looks the same twice."""
     main = suggested if suggested in scenes.SCENES else scenes.SCENE_BY_GENRE.get(genre, "skyline")
-    opts = [main] + [x for x in scenes.SCENES if x != main]
-    w = [6.0] + [0.35] * (len(opts) - 1)
-    w = [wi * (1.0 + (scores.get(o, 0) ** 0.5) / 6) for wi, o in zip(w, opts)]
-    return rnd.choices(opts, weights=w, k=1)[0]
+    w = {k: 0.35 for k in scenes.SCENES}
+    w.update({"bounce": 3.0, "notes": 2.2, "ring": 1.3})
+    w[main] = w.get(main, 0) + 3.0
+    for k in list(w):
+        w[k] *= 1.0 + (scores.get(k, 0) ** 0.5) / 6
+    for k in recent[:2]:
+        if k in w:
+            w[k] *= 0.1
+    names = list(w)
+    return rnd.choices(names, weights=[w[k] for k in names], k=1)[0]
 
 def track_score(y):
     hop = SR // 2
@@ -107,7 +119,7 @@ def _bands():
 def render(audio_path, out_path, template=None, hook="", footer="", seed=None,
            size=(720, 1280), countdown=None, dur=None, crf=23,
            fps=None, full=False, thumb_path=None, thumb_text="",
-           style="ring", hue_range=(0.0, 1.0), cta="", cta_windows=None, hue=None, fx=None):
+           style="ring", hue_range=(0.0, 1.0), cta="", cta_windows=None, hue=None, fx=None, rank=None):
     W, H = size
     FPS = fps or 30
     rnd = random.Random(seed)
@@ -118,13 +130,6 @@ def render(audio_path, out_path, template=None, hook="", footer="", seed=None,
     else:
         pal, template = random_palette(rnd, hue_range)
     bg, ring, glow, comet = [np.array(c, np.float32) for c in pal]
-    scene = None
-    if style in scenes.SCENES:
-        scene, hue_used = scenes.build(style, W, H, rnd, hue)
-        template = f"h{int(hue_used * 360)}"
-    if fx is None:
-        fx = rnd.choice(FX_CHOICES) if scene else []
-    noise_bank = [np.random.default_rng(k).normal(0, 3.2, (H, W, 1)).astype(np.float32) for k in range(5)] if "grain" in fx else []
     if countdown is None:
         countdown = rnd.random() < 0.6
     countdown = bool(countdown and style == "ring")
@@ -137,6 +142,14 @@ def render(audio_path, out_path, template=None, hook="", footer="", seed=None,
         dur = min(dur or rnd.uniform(20, 34), total)
         start = best_start(y, dur) if total > dur else 0.0
     n_frames = int(dur * FPS)
+    scene = None
+    if style in scenes.SCENES:
+        ev = analyze.onsets(y[int(start * SR):int((start + dur) * SR)]) if style in scenes.EVENT_SCENES else None
+        scene, hue_used = scenes.build(style, W, H, rnd, hue, events=ev)
+        template = f"h{int(hue_used * 360)}"
+    if fx is None:
+        fx = rnd.choice(FX_CHOICES) if scene and style not in scenes.EVENT_SCENES else []
+    noise_bank = [np.random.default_rng(k).normal(0, 3.2, (H, W, 1)).astype(np.float32) for k in range(5)] if "grain" in fx else []
 
     yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
     dx, dy = xx - W / 2, yy - H / 2
@@ -245,7 +258,7 @@ def render(audio_path, out_path, template=None, hook="", footer="", seed=None,
             img_h = bg * (0.8 + 1.6 * bass_s) + inten[..., None] * ring * 0.9 + core[..., None] * glow * (0.6 + 1.5 * bass_s)
             img = cv2.resize(img_h.astype(np.float32), (W, H))
         elif scene is not None:
-            img = scene.draw(t, i, smooth, bass_s, seg)
+            img = scene.draw(ts, i, smooth, bass_s, seg)
         else:  # ring
             heights = np.concatenate([smooth, smooth[::-1]])
             heights = np.roll(heights, int(i * rot_speed * 0.5))
@@ -282,7 +295,7 @@ def render(audio_path, out_path, template=None, hook="", footer="", seed=None,
         im = Image.fromarray(np.clip(frame, 0, 255).astype(np.uint8))
         d = ImageDraw.Draw(im)
         pop = 1 + 0.12 * bass_s
-        if hook:
+        if hook and not rank:
             draw_center(d, hook, base_sz * pop * (1.35 if ts < 2.5 else 1.0), int(H * (0.085 if H > W else 0.07)))
         show_cta = bool(cta) and any(a_ <= ts <= b_ for a_, b_ in cta_windows)
         yb = H - (150 if H > W else 95)
@@ -290,6 +303,29 @@ def render(audio_path, out_path, template=None, hook="", footer="", seed=None,
             draw_center(d, cta, base_sz * 0.78, yb, fill=(255, 235, 120))
         elif footer:
             draw_center(d, footer, base_sz * 0.52, yb + 10, fill=(235, 235, 235), stroke=2)
+        if rank:
+            RANK_COLS = [(70, 160, 255), (60, 220, 110), (255, 200, 40), (170, 110, 255), (255, 90, 170)]
+            stage = min(4, int(ts / max(dur, 1) * 5))
+            ending = ts > dur - 3.0
+            ytop = int(H * 0.045)
+            if ending:
+                draw_center(d, "How many did you know?", base_sz * 0.95, ytop + int(H * 0.025))
+            else:
+                draw_center(d, rank["title"], base_sz * 0.80, ytop)
+                num = 5 - stage
+                label = rank["labels"][stage]
+                f = F(base_sz * 1.05)
+                txt = f"#{num} {label}"
+                x0 = (W - d.textlength(txt, font=f)) / 2
+                y0 = ytop + int(H * 0.04)
+                d.text((x0, y0), f"#{num}", font=f, fill=RANK_COLS[stage], stroke_width=3, stroke_fill=(0, 0, 0))
+                wnum = d.textlength(f"#{num} ", font=f)
+                d.text((x0 + wnum, y0), label, font=f, fill=(255, 255, 255), stroke_width=3, stroke_fill=(0, 0, 0))
+                yb2 = y0 + int(base_sz * 1.7)
+                for k in range(5):
+                    cx = W // 2 + (k - 2) * int(base_sz * 0.9)
+                    rad = int(base_sz * (0.30 if k == stage else 0.20))
+                    d.ellipse([cx - rad, yb2 - rad, cx + rad, yb2 + rad], fill=RANK_COLS[k] if k <= stage else (70, 70, 80), outline=(0, 0, 0), width=2)
         frame = np.asarray(im, np.float32)
         try:
             ff.stdin.write(np.clip(frame, 0, 255).astype(np.uint8).tobytes())

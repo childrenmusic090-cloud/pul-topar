@@ -56,10 +56,17 @@ def get_trends():
     if cached:
         return cached
     try:
-        data = _fetch() or DEFAULT
+        data = dict(_fetch() or DEFAULT)
     except Exception as e:
         print("[trends] failed, using defaults:", e)
-        data = DEFAULT
+        data = dict(DEFAULT)
+    try:                                   # what do today's top tracks actually SOUND like?
+        import trendsound
+        data["sound"] = trendsound.measure()
+        print("[trends] sound profile:", {k: v for k, v in (data["sound"] or {}).items() if k not in ("top", "descriptions")})
+    except Exception as e:
+        print("[trends] sound analysis skipped:", str(e)[:100])
+        data["sound"] = None
     db.save_trend(day, data)
     return data
 

@@ -131,3 +131,22 @@ def recent_youtube_posts(limit=12):
         return [dict(r) for r in c.execute(
             "SELECT id, remote_id, title, kind, pub_at, views, likes, ts FROM posts "
             "WHERE platform='youtube' AND remote_id IS NOT NULL ORDER BY id DESC LIMIT ?", (limit,))]
+
+def recent_styles(n=3):
+    """Video formats of the latest posts (template is 'style:palette') so the next one can be different."""
+    with conn() as c:
+        rows = c.execute("SELECT template FROM posts WHERE platform='youtube' AND template LIKE '%:%' "
+                         "ORDER BY id DESC LIMIT 12").fetchall()
+    out = []
+    for (t,) in rows:
+        s = t.split(":")[0]
+        if s not in out:
+            out.append(s)
+        if len(out) >= n:
+            break
+    return out
+
+def longs_in_last_days(n=6):
+    since = (datetime.datetime.utcnow() - datetime.timedelta(days=n)).strftime("%Y-%m-%d")
+    with conn() as c:
+        return c.execute("SELECT COUNT(*) FROM posts WHERE platform='youtube' AND kind='long' AND day>=?", (since,)).fetchone()[0]
