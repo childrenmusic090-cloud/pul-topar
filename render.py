@@ -7,7 +7,7 @@ Palette, style, ring spacing etc. change from video to video."""
 import subprocess, random, math, os, colorsys
 import numpy as np, cv2
 from PIL import Image, ImageDraw, ImageFont
-import scenes, analyze
+import scenes, analyze, camera
 
 W, H, FPS = 720, 1280, 30
 SR = 22050
@@ -26,6 +26,7 @@ TEMPLATES = {
 GENRE_HUES = {"lofi": (0.55, 0.75), "chillhop": (0.0, 0.06), "ambient": (0.38, 0.52),
               "phonk": (0.97, 1.03), "synthwave": (0.72, 0.84)}
 RANK_LABELS = {
+    "marble": ["Woodblock", "Soft kick", "Marimba", "Xylophone", "Glockenspiel"],
     "lofi": ["Vinyl crackle", "Boom-bap kick", "Warm sub bass", "Rhodes chords", "Dreamy melody"],
     "chillhop": ["Shaker groove", "Swung drums", "Jazzy keys", "Smooth bass", "Airy pads"],
     "ambient": ["Deep drone", "Soft bells", "Slow pads", "Long reverb", "Night air"],
@@ -40,12 +41,14 @@ def random_palette(rnd, hue_range=(0.0, 1.0)):
     return (rgb(h, 0.6, 0.07), rgb(h, sat * 0.6, 1.0), rgb(h + 0.03, sat * 0.4, 1.0),
             rgb(h + 0.5, 0.7, 1.0)), f"hue{int(h * 360)}"
 
-def pick_style(genre, scores, rnd=random, suggested=None, recent=()):
+def pick_style(genre, scores, rnd=random, suggested=None, recent=(), has_footage=False):
     """Picks the video FORMAT. Mood scene of the genre, bouncing-ball machine, falling notes or rings.
     Formats used in the last posts are strongly avoided so the channel never looks the same twice."""
     main = suggested if suggested in scenes.SCENES else scenes.SCENE_BY_GENRE.get(genre, "skyline")
-    w = {k: 0.35 for k in scenes.SCENES}
+    w = {k: 0.35 for k in scenes.SCENES if k != "footage"}
     w.update({"bounce": 3.0, "notes": 2.2, "ring": 1.3})
+    if has_footage:
+        w["footage"] = 4.0
     w[main] = w.get(main, 0) + 3.0
     for k in list(w):
         w[k] *= 1.0 + (scores.get(k, 0) ** 0.5) / 6
@@ -119,7 +122,7 @@ def _bands():
 def render(audio_path, out_path, template=None, hook="", footer="", seed=None,
            size=(720, 1280), countdown=None, dur=None, crf=23,
            fps=None, full=False, thumb_path=None, thumb_text="",
-           style="ring", hue_range=(0.0, 1.0), cta="", cta_windows=None, hue=None, fx=None, rank=None):
+           style="ring", hue_range=(0.0, 1.0), cta="", cta_windows=None, hue=None, fx=None, rank=None, cam=True, footage=None, events=None, exact_events=False):
     W, H = size
     FPS = fps or 30
     rnd = random.Random(seed)
@@ -143,10 +146,17 @@ def render(audio_path, out_path, template=None, hook="", footer="", seed=None,
         start = best_start(y, dur) if total > dur else 0.0
     n_frames = int(dur * FPS)
     scene = None
+    ev = events if events is not None else (analyze.onsets(y[int(start * SR):int((start + dur) * SR)]) if (cam or style in scenes.EVENT_SCENES) else None)
     if style in scenes.SCENES:
-        ev = analyze.onsets(y[int(start * SR):int((start + dur) * SR)]) if style in scenes.EVENT_SCENES else None
-        scene, hue_used = scenes.build(style, W, H, rnd, hue, events=ev)
+        scene, hue_used = scenes.build(style, W, H, rnd, hue, events=ev, footage=footage, exact=exact_events)
         template = f"h{int(hue_used * 360)}"
+    camera_ = None
+    if cam:
+        strong = [e[0] for e in (ev or []) if e[1] > 0.55]
+        camera_ = camera.Camera(W, H, dur, rnd, strong, shake=0.0035 if style in ("glitch",) else 0.0,
+                                can_follow=hasattr(scene, "focus"), calm=style in ("aurora", "sunset"))
+    leak_col = np.array(pal[1], np.float32) if scene is None else scenes.hsv((hue_used if scene is not None else 0.1) + 0.05, 0.6, 1.0)
+    leak_ph = rnd.random() * 6
     if fx is None:
         fx = rnd.choice(FX_CHOICES) if scene and style not in scenes.EVENT_SCENES else []
     noise_bank = [np.random.default_rng(k).normal(0, 3.2, (H, W, 1)).astype(np.float32) for k in range(5)] if "grain" in fx else []
@@ -269,6 +279,15 @@ def render(audio_path, out_path, template=None, hook="", footer="", seed=None,
             small = cv2.resize(inten, (W // 4, H // 4), interpolation=cv2.INTER_AREA)
             img += cv2.resize(cv2.GaussianBlur(small, (0, 0), 6), (W, H))[..., None] * glow * (0.5 + 1.2 * bass_s)
             img += (np.exp(-np.abs(R - r0) / 5.0) * (0.35 + 1.4 * bass_s))[..., None] * glow
+        flash = 0.0
+        if camera_ is not None:
+            img, flash = camera_.apply(np.ascontiguousarray(img, dtype=np.float32), ts, bass_s,
+                                       scene.focus(ts) if hasattr(scene, "focus") else None)
+            img = camera.bloom(img, 0.45)
+            img = camera.leak(img, ts, leak_ph, leak_col, 0.55)
+            img = camera.aberration(img, bass_s)
+            if flash:
+                img = img + 70 * flash
         if scene is None:
             img = img * vign
         if "vhs" in fx:

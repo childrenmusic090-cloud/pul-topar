@@ -56,6 +56,11 @@ def build():
               "Yechim: support.google.com/youtube/contact/yt_api_form (audit arizasi). Shu paytgacha Telegram'ga kelgan videolarni qo'lda joylang."]
     elif posts_old_zero(rows):
         L += ["", "ℹ️ Videolar ochiq, lekin ko'rish juda kam. Yangi kanallarda bu birinchi haftalarda normal; muqova va sarlavha sifati muhim."]
+    try:
+        import llm
+        L += ["", llm.status_text()]
+    except Exception:
+        pass
     # ---- bot health + plan
     last = control.load_last()
     L.append("")

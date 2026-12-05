@@ -13,6 +13,7 @@ HELP = ("🤖 PUL TOPAR boshqaruvi\n\n"
         "/next - rejalashtirilgan videolar\n"
         "/stats - eng ko'p ko'rilgan videolar, eng yaxshi soat va uslub\n"
         "/last - oxirgi ish natijasi\n"
+        "/ai - AI provayderlar holati (yuk qanday taqsimlanmoqda)\n"
         "/report - hisobotni hoziroq olish (har kuni Toshkent 10:00 da o'zi keladi)\n"
         "/run - botni hoziroq ishga tushirish\n"
         "/pause - to'xtatib turish\n"
@@ -133,6 +134,9 @@ def handle(text):
         if control.is_paused():
             return "⏸ Bot pauzada. Avval /resume yuboring.", []
         return trigger_run(), []
+    if cmd == "/ai":
+        import llm
+        return llm.status_text(), []
     if cmd == "/report":
         return trigger_run("report.yml"), []
     if cmd == "/pause":
@@ -186,7 +190,7 @@ def main():
     heartbeat(state)
     if not state.get("menu_ok"):
         r = tg("setMyCommands", commands=json.dumps([{"command": c, "description": d} for c, d in (
-            ("status", "Bot holati"), ("next", "Keyingi rejalar"), ("stats", "Statistika"), ("last", "Oxirgi ish"), ("report", "Hisobot"),
+            ("status", "Bot holati"), ("next", "Keyingi rejalar"), ("stats", "Statistika"), ("last", "Oxirgi ish"), ("report", "Hisobot"), ("ai", "AI holati"),
             ("run", "Hoziroq ishga tushirish"), ("pause", "To'xtatib turish"), ("resume", "Davom ettirish"))]))
         if r.get("ok"):
             state["menu_ok"] = True

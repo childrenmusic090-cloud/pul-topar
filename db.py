@@ -18,6 +18,8 @@ def init():
             remote_id TEXT, title TEXT, genre TEXT, template TEXT, day TEXT,
             ts TEXT, views INTEGER DEFAULT 0, likes INTEGER DEFAULT 0);
         CREATE TABLE IF NOT EXISTS trends(day TEXT PRIMARY KEY, data TEXT);
+        CREATE TABLE IF NOT EXISTS llm_stats(provider TEXT PRIMARY KEY, ok INTEGER DEFAULT 0, fail INTEGER DEFAULT 0,
+            last_error TEXT, last_ts TEXT, cooldown_until REAL DEFAULT 0);
         """)
         for col in ("pub_hour INTEGER", "kind TEXT", "pub_at TEXT"):     # migrations for old state.db
             try:
@@ -150,3 +152,18 @@ def longs_in_last_days(n=6):
     since = (datetime.datetime.utcnow() - datetime.timedelta(days=n)).strftime("%Y-%m-%d")
     with conn() as c:
         return c.execute("SELECT COUNT(*) FROM posts WHERE platform='youtube' AND kind='long' AND day>=?", (since,)).fetchone()[0]
+
+def llm_rows():
+    with conn() as c:
+        return [dict(r) for r in c.execute("SELECT * FROM llm_stats ORDER BY provider")]
+
+def llm_record(provider, ok, error="", cooldown_s=0):
+    import time
+    with conn() as c:
+        c.execute("INSERT OR IGNORE INTO llm_stats(provider) VALUES(?)", (provider,))
+        if ok:
+            c.execute("UPDATE llm_stats SET ok=ok+1, last_ts=?, cooldown_until=0 WHERE provider=?",
+                      (datetime.datetime.utcnow().isoformat(), provider))
+        else:
+            c.execute("UPDATE llm_stats SET fail=fail+1, last_error=?, last_ts=?, cooldown_until=? WHERE provider=?",
+                      (error[:160], datetime.datetime.utcnow().isoformat(), time.time() + cooldown_s, provider))

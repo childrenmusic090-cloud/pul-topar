@@ -51,3 +51,15 @@ USE_LYRIA = env("USE_LYRIA", "auto")               # "auto": try Lyria when a Ge
 TG_SEND_VIDEOS = env("TG_SEND_VIDEOS", "1")        # "1": also send the finished videos to Telegram (manual-upload safety net)
 
 LONG_WEEKDAY = int(env("LONG_WEEKDAY", "6"))        # 0=Mon ... 6=Sun: the ONE long video per week is made on this day (UTC)
+
+# --- extra free AI providers (all optional; the more keys, the more reliable and the lighter the load on each) ---
+MISTRAL_API_KEY = env("MISTRAL_API_KEY")
+MISTRAL_MODEL = env("MISTRAL_MODEL", "mistral-small-latest")
+OPENROUTER_API_KEY = env("OPENROUTER_API_KEY")
+OPENROUTER_MODEL = env("OPENROUTER_MODEL", "meta-llama/llama-3.3-70b-instruct:free")
+CEREBRAS_API_KEY = env("CEREBRAS_API_KEY")
+CEREBRAS_MODEL = env("CEREBRAS_MODEL", "llama-3.3-70b")
+PEXELS_API_KEY = env("PEXELS_API_KEY")             # free stock footage for richer backgrounds (optional)
+
+MARBLE_SHARE = float(env("MARBLE_SHARE", "0.7"))     # share of weekday Shorts made in the marble-run format (vidIQ: it is breaking out now)
+FORCE_MARBLE = env("FORCE_MARBLE", "0")              # "1" = always (tests)

@@ -300,7 +300,7 @@ class Synthwave:
 class Bounce:
     """A glossy ball hits colourful 'instruments' EXACTLY when a note sounds (event-driven from analyze.onsets),
     kicks make the big pad pulse. The marble-run / xylophone Shorts format."""
-    def __init__(s, W, H, rnd, hue, events=None, t0=0.0, **kw):
+    def __init__(s, W, H, rnd, hue, events=None, t0=0.0, exact=False, **kw):
         s.W, s.H, s.rnd = W, H, rnd
         portrait = H > W
         s.dark = rnd.random() < 0.45
@@ -341,7 +341,7 @@ class Bounce:
         s.ht = np.array([h[0] for h in hits]) if hits else np.array([])
         if hits:
             ps = np.array([h[2] for h in hits])
-            posn = 0.5 * (ps - ps.min()) / (np.ptp(ps) + 1e-9) + 0.5 * ps.argsort().argsort() / max(1, len(ps) - 1)
+            posn = ps if exact else 0.5 * (ps - ps.min()) / (np.ptp(ps) + 1e-9) + 0.5 * ps.argsort().argsort() / max(1, len(ps) - 1)
             s.hk = np.minimum(N - 1, (posn * N).astype(int))
         else:
             s.hk = np.array([], int)
@@ -374,6 +374,9 @@ class Bounce:
         if i >= 0 and i + 1 >= len(s.ht):
             apex = 0
         return xa + (xb - xa) * u, ya + (yb - ya) * u - 4 * apex * u * (1 - u)
+
+    def focus(s, t):
+        return s._ball(t)
 
     def draw(s, t, i, smooth, bass, seg):
         W, H = s.W, s.H
@@ -530,12 +533,56 @@ class Notes:
         return img + glow_of(glow, W, H, 7) * 1.0 + glow * 0.55
 
 
-SCENES = {"skyline": Skyline, "sunset": Sunset, "aurora": Aurora, "glitch": Glitch, "synthwave": Synthwave, "bounce": Bounce, "notes": Notes}
+class Footage:
+    """Real stock video as the background: cached at ~60% size, played ping-pong (no visible loop jump),
+    graded to the track's colour, brightened by the bass, with a soft equaliser on top."""
+    def __init__(s, W, H, rnd, hue, footage=None, **kw):
+        s.W, s.H = W, H
+        cap = cv2.VideoCapture(footage)
+        s.fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
+        w0, h0 = cap.get(cv2.CAP_PROP_FRAME_WIDTH), cap.get(cv2.CAP_PROP_FRAME_HEIGHT)
+        sc_ = max(W / w0, H / h0) * 0.6
+        cw, ch = int(w0 * sc_) + 1, int(h0 * sc_) + 1
+        frames, n = [], 0
+        while len(frames) < 420:
+            ok, f = cap.read()
+            if not ok:
+                break
+            n += 1
+            f = cv2.cvtColor(cv2.resize(f, (cw, ch), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2RGB)
+            y0, x0 = max(0, (ch - int(H * 0.6)) // 2), max(0, (cw - int(W * 0.6)) // 2)
+            frames.append(f[y0:y0 + int(H * 0.6), x0:x0 + int(W * 0.6)])
+        cap.release()
+        if not frames:
+            raise RuntimeError("empty footage")
+        s.frames = frames
+        t = hsv(hue, 0.55, 1.0) / 255.0
+        s.mul = (0.50 + 0.55 * t).astype(np.float32)
+        yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+        s.vign = (1.0 - 0.55 * np.clip(np.hypot(xx - W / 2, yy - H / 2) / np.hypot(W / 2, H / 2), 0, 1) ** 2)[..., None]
+        s.bar_col = hsv(hue + 0.05, 0.25, 1.0)
+        s.map_idx = bars_idx(48, 120)
+
+    def draw(s, t, i, smooth, bass, seg):
+        W, H, n = s.W, s.H, len(s.frames)
+        p = int(t * s.fps) % (2 * n)
+        f = s.frames[p if p < n else 2 * n - p - 1]
+        img = cv2.resize(f, (W, H), interpolation=cv2.INTER_CUBIC).astype(np.float32)
+        img = img * s.mul * (0.78 + 0.5 * bass) * s.vign
+        bw = W / 48
+        hh = smooth[s.map_idx] * H * 0.09 + 2
+        bars = np.zeros((H, W), np.float32)
+        for k in range(48):
+            cv2.rectangle(bars, (int(k * bw + 2), int(H - hh[k])), (int((k + 1) * bw - 2), H), 1.0, -1)
+        return img + bars[..., None] * s.bar_col * 0.55 + glow_of(bars, W, H, 4)[..., None] * s.bar_col * 0.35
+
+
+SCENES = {"skyline": Skyline, "sunset": Sunset, "aurora": Aurora, "glitch": Glitch, "synthwave": Synthwave, "bounce": Bounce, "notes": Notes, "footage": Footage}
 EVENT_SCENES = ("bounce", "notes")
 SCENE_BY_GENRE = {"lofi": "skyline", "chillhop": "sunset", "ambient": "aurora", "phonk": "glitch", "synthwave": "synthwave"}
-SCENE_HUES = {"bounce": (0.0, 1.0), "notes": (0.55, 0.9), "skyline": (0.55, 0.75), "sunset": (0.0, 0.06), "aurora": (0.38, 0.52), "glitch": (0.97, 1.03), "synthwave": (0.72, 0.84)}
+SCENE_HUES = {"footage": (0.0, 1.0), "bounce": (0.0, 1.0), "notes": (0.55, 0.9), "skyline": (0.55, 0.75), "sunset": (0.0, 0.06), "aurora": (0.38, 0.52), "glitch": (0.97, 1.03), "synthwave": (0.72, 0.84)}
 
-def build(name, W, H, rnd, hue=None, events=None):
+def build(name, W, H, rnd, hue=None, events=None, footage=None, exact=False):
     lo, hi = SCENE_HUES.get(name, (0, 1))
     hue = hue if hue is not None else rnd.uniform(lo, hi)
-    return SCENES[name](W, H, rnd, hue % 1.0, events=events or [], t0=0.0), hue
+    return SCENES[name](W, H, rnd, hue % 1.0, events=events or [], t0=0.0, footage=footage, exact=exact), hue

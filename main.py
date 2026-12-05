@@ -5,7 +5,7 @@
    python main.py --mode long --demo        (offline test, synthetic music, no uploads)"""
 import argparse, os, subprocess, traceback, random
 import time
-import config, db, trends, captions, music, render, uploaders, schedule, aimusic, control, notify, lyria
+import config, db, trends, captions, music, render, uploaders, schedule, aimusic, control, notify, lyria, stock, marble
 
 TMP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tmp")
 REPORT = []          # human-readable lines for the Telegram summary
@@ -153,6 +153,51 @@ def deliver(path, title, desc, kind):
     elif r == "too_big":
         REPORT.append(f"ℹ️ {kind} video Telegram uchun juda katta (50 MB+), yuborilmadi.")
 
+def run_marble_short(trend, demo=False):
+    """The marble-run Short: original marimba/xylophone tune + ball that hits the bars exactly on every note (12-15 s)."""
+    files, made = [], 0
+    try:
+        seed = random.randrange(10 ** 9)
+        os.makedirs(TMP, exist_ok=True)
+        wav = os.path.join(TMP, f"marble_{seed}.wav"); files.append(wav)
+        events, info = marble.compose(wav, seconds=random.uniform(12.5, 15.0), seed=seed)
+        cap = captions.make_caption_marble(trend)
+        track = {"id": f"marble:{seed}", "source": "ai", "title": cap["hook"], "artist": config.ARTIST_NAME,
+                 "license": "original", "page": "", "audio_url": wav, "genre": "marble"}
+        db.add_track(track)
+        db.bump_use(track["id"], 2)
+        rank = dict(title=random.choice(["Instruments in this tune", "Sounds in this tune"]),
+                    labels=render.RANK_LABELS["marble"]) if random.random() < 0.4 else None
+        when, when_iso = schedule.pick_publish_time("short")
+        out = os.path.join(TMP, f"marble_{seed}.mp4"); files.append(out)
+        label, dur = render.render(wav, out, hook=cap["hook"], footer="", crf=24, style="bounce", hue=random.random(),
+                                   full=True, dur=info["seconds"], events=events, exact_events=True, rank=rank,
+                                   cta="Follow for more sound experiments", cta_windows=[(info["seconds"] - 4.0, info["seconds"] - 0.5)])
+        print(f"   marble Short: {info['bpm']} bpm {info['mode']}, {info['notes']} notes, {dur:.0f}s | goes public {when_iso}")
+        if demo:
+            print("   demo marble:", out); files.remove(out)
+            return 0
+        desc = captions.build_description(cap, track)
+        deliver(out, cap["title"], desc, "short")
+        vid = uploaders.upload_youtube(out, cap["title"], desc, cap["hashtags"], shorts=True, publish_at=when_iso)
+        REPORT.append(f"🎯 Marble Short ({info['bpm']} bpm): {cap['title']}\nhttps://youtube.com/shorts/{vid}\n⏰ Ochiladi: {control.fmt_local(when_iso)}")
+        db.add_post(track["id"], "youtube", vid, cap["title"], "marble", label, pub_hour=when.hour, kind="short", pub_at=when_iso)
+        if config.ig_enabled() and db.count_today("instagram") < config.IG_DAILY_CAP:
+            try:
+                mid = uploaders.upload_instagram(out, desc)
+                db.add_post(track["id"], "instagram", mid, cap["title"], "marble", label, kind="short")
+            except Exception as e:
+                print("   Instagram failed:", str(e)[:100])
+        made = 1
+    except Exception as e:
+        traceback.print_exc()
+        REPORT.append(f"❌ Marble Short xatosi: {str(e)[:250]}")
+    finally:
+        for f in files:
+            if f and os.path.exists(f):
+                os.remove(f)
+    return made
+
 def run_auto(count, demo=False):
     """Trend -> creative brief (music + matching visual theme) -> track (Lyria if available, else built-in composer)
     -> scene video -> one long video AND one Short from the same track, each scheduled at a learned hour."""
@@ -168,6 +213,9 @@ def run_auto(count, demo=False):
         if not demo and not (config.yt_enabled() and db.count_today("youtube") <= config.YT_DAILY_CAP - need):
             print("YouTube not configured or daily cap reached - stopping.")
             break
+        if config.FORCE_MARBLE == "1" or (not want_long and random.random() < config.MARBLE_SHARE):
+            made += run_marble_short(trend, demo)
+            continue
         files = []
         track = None
         try:
@@ -206,7 +254,17 @@ def run_auto(count, demo=False):
             db.add_track(track)
             db.bump_use(track["id"], 2)
             recent = db.recent_styles(3)
-            style = render.pick_style(genre, style_perf, suggested=brief.get("scene"), recent=recent)
+            style = render.pick_style(genre, style_perf, suggested=brief.get("scene"), recent=recent,
+                                      has_footage=bool(config.PEXELS_API_KEY) and not demo)
+            fp_short = fp_long = None
+            if style == "footage":                                  # free stock video background; falls back to a built-in scene
+                fp_short = stock.fetch(genre, True, os.path.join(TMP, f"stock_s_{seed}.mp4"), rng)
+                if want_long:
+                    fp_long = stock.fetch(genre, False, os.path.join(TMP, f"stock_l_{seed}.mp4"), rng)
+                files += [x["path"] for x in (fp_short, fp_long) if x]
+                if not fp_short or (want_long and not fp_long):
+                    style = render.pick_style(genre, style_perf, suggested=brief.get("scene"), recent=recent)
+                    fp_short = fp_long = None
             rank = None
             if rng.random() < (0.7 if style in ("bounce", "notes", "ring") else 0.25):
                 rank = dict(title=rng.choice(["Sounds in this track", f"{genre.title()} sounds you know"]),
@@ -227,12 +285,15 @@ def run_auto(count, demo=False):
                 if title.lower() in db.recent_titles():
                     title = title[:92] + f" #{random.randint(2, 99)}"
                 desc = captions.build_description_long(cap, track)
+                if fp_long:
+                    desc += f"\n\nVideo footage: {fp_long['author']} via Pexels"
                 when, when_iso = schedule.pick_publish_time("long")
                 out = os.path.join(TMP, f"long_{seed}.mp4"); thumb = out[:-4] + ".jpg"
                 files += [out, thumb]
                 label, dur = render.render(audio, out, hook=cap["hook"], footer=footer, size=(1280, 720), fps=24, crf=27,
                                            full=True, dur=8 if demo else config.LONG_MAX_SEC, thumb_path=thumb,
                                            thumb_text=cap["hook"], style=style, hue=brief.get("hue"),
+                                           footage=fp_long["path"] if fp_long else None,
                                            cta="Subscribe for new music every day")
                 print(f"   long  rendered {dur/60:.1f} min | goes public {when_iso}")
                 if demo:
@@ -263,8 +324,11 @@ def run_auto(count, demo=False):
                 out = os.path.join(TMP, f"short_{seed}.mp4")
                 files.append(out)
                 desc = captions.build_description(cap, track, extra=f"Full track: {long_url}" if long_url else "")
+                if fp_short:
+                    desc += f"\n\nVideo footage: {fp_short['author']} via Pexels"
                 label, dur = render.render(audio, out, hook=cap["hook"], footer=footer, crf=24, style=style,
                                            hue=brief.get("hue"), dur=8 if demo else None, rank=rank,
+                                           footage=fp_short["path"] if fp_short else None,
                                            cta="Full track + new music daily - subscribe")
                 print(f"   short rendered {dur:.0f}s | goes public {when_iso}")
                 if demo:
@@ -393,6 +457,11 @@ def entry(mode, count, demo):
     summary = "\n\n".join(REPORT)
     notify.send(f"{head} ({mode})\n\n{summary}")
     control.record_run(mode, status, summary)
+    try:
+        import status as status_mod
+        status_mod.write()
+    except Exception as e:
+        print('[status] not written:', str(e)[:100])
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()

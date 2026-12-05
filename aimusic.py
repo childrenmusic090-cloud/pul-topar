@@ -57,7 +57,7 @@ def default_prompt(spec):
 def make_brief(genre, trend, rng):
     """One LLM call returns BOTH the music brief and the matching visual theme (scene + colour),
     so picture and sound always belong together. Falls back to templates without any key."""
-    raw = {}
+    raw, provider = {}, None
     try:
         import captions, config
         p = ("You are the creative director of a YouTube music channel. Today's chosen genre: %s. Trending hashtags: %s. "
@@ -78,17 +78,13 @@ def make_brief(genre, trend, rng):
                   "brightness %s Hz, %d%% minor keys. Listener descriptions of the top tracks: %s. "
                   "Steer the brief toward a similar tempo, energy and production feel, but keep it ORIGINAL." % (
                       snd["bpm"], snd["energy"], snd["brightness"], int(snd["minor_share"] * 100), " | ".join(snd.get("descriptions", [])) or "n/a"))
-        for fn, ok in ((captions._gemini, config.GEMINI_API_KEY), (captions._groq, config.GROQ_API_KEY)):
-            if not ok:
-                continue
-            try:
-                txt = re.sub(r"^```json|```$", "", fn(p).strip(), flags=re.M).strip()
-                raw = json.loads(txt)
-                break
-            except Exception as e:
-                print(f"[aimusic] {fn.__name__} brief failed: {e}")
+        import llm
+        raw, prov = llm.ask_json(p, "brief")
+        raw = raw or {}
+        provider = prov
     except Exception as e:
         print("[aimusic] LLM brief skipped:", e)
+        provider = None
     raw = raw if isinstance(raw, dict) else {}
     brief = normalize_spec(raw, genre, rng)
     brief["scene"] = raw.get("scene") if raw.get("scene") in SCENE_NAMES else None
@@ -106,6 +102,7 @@ def make_brief(genre, trend, rng):
         mp = default_prompt(brief)
     if "instrumental" not in mp.lower():
         mp += " Instrumental only, no vocals."
+    brief["llm"] = provider
     brief["music_prompt"] = mp[:1500] + " Original composition; do not imitate any existing song or artist."
     return brief
 
